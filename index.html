@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Embervault</title>
+<meta name="claude:search" content="Embervault is a retro first-person shooter in the style of 1990s corridor shooters. Fight through endless maze levels with a blaster and a scattergun, find the key and reach the exit. Works with keyboard, mouse, touch or gamepad.">
+<style>
+html,body{margin:0;height:100%;background:#0b0809;color:#eadfce;font:16px monospace;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+body{display:flex;align-items:center;justify-content:center}
+canvas{width:min(100vw,160vh);height:min(62.5vw,100vh);image-rendering:pixelated}
+#pad{position:fixed;inset:0;pointer-events:none;display:none}
+#pad div{position:absolute;pointer-events:auto;border:2px solid #eadfce66;border-radius:50%;width:64px;height:64px;display:flex;align-items:center;justify-content:center;background:#0006}
+body.touch #pad{display:block}
+</style>
+</head>
+<body>
+<canvas id="c" width="320" height="200"></canvas>
+<div id="pad">
+  <div id="stick" style="left:24px;bottom:24px;width:120px;height:120px">MOVE</div>
+  <div id="fire" style="right:24px;bottom:40px;width:88px;height:88px">FIRE</div>
+  <div id="swap" style="right:32px;bottom:144px">SWAP</div>
+</div>
+<script>
+'use strict';
+const W = 320, H = 200, VIEW = 176, FOV = 0.66;
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+g.imageSmoothingEnabled = false;
+
+// # brick  = stone  % flesh  D door  R locked door  X exit
+// P start  e floating eye  b brute  h health  a ammo  s scattergun  k key
+const LEVELS = [
+ {name:'THE CELLAR', maze:[
+  '################',
+  '#P    #    a   #',
+  '#     #        #',
+  '#     D    e   #',
+  '#     #        #',
+  '### #######D####',
+  '#   #     #    #',
+  '# h #  b  #  e #',
+  '#   D     #    #',
+  '#####     ## ###',
+  '#  s#          #',
+  '#   #  ====    #',
+  '# b    =aX=  b #',
+  '#      =  =    #',
+  '#   e          #',
+  '################']},
+ {name:'THE OSSUARY', maze:[
+  '====================',
+  '=P  =    e    =   a=',
+  '=   =  ==  == =  b =',
+  '=   D  =    = D    =',
+  '= s =  = h  = =    =',
+  '=====  =    = ======',
+  '=  e   ==DD==      =',
+  '=  ==          ==  =',
+  '=  =k    b b    =  =',
+  '=  ====      ====  =',
+  '=a     =    =     h=',
+  '====== ==RR== ======',
+  '=  e   =    =   e  =',
+  '= b    = a  =    b =',
+  '=   h  = X  =  a   =',
+  '====================']},
+ {name:'THE HEART', maze:[
+  '%%%%%%%%%%%%%%%%%%%%%%',
+  '%P   %  e    e  %   k%',
+  '%  s %   %%%%   % b  %',
+  '%    D   %ah%   D    %',
+  '%%D%%%   %  %   %  e %',
+  '%    %     b    %%%%%%',
+  '% a  %  %    %       %',
+  '%  b    %    %   b   %',
+  '%    %  %%RR%%  %%   %',
+  '%%%%%%  %    %  %h   %',
+  '%h  e   % bb %  %%%  %',
+  '%   %%% %    %     a %',
+  '% e %a  % eX %   e   %',
+  '%   %       h%       %',
+  '%%%%%%%%%%%%%%%%%%%%%%']}
+];
+
+// ---------- generated levels (4 and up) ----------
+// Seeded by level number, so each level is the same every time you play it.
+const TOTAL = Infinity;
+function getLevel(n) {
+  if (n < LEVELS.length) return LEVELS[n];
+  let seed = n*7919 + 17;
+  const rnd = m => (seed = (seed*48271) % 2147483647) % m;
+  const shuffle = a => { for (let i = a.length-1; i > 0; i--) { const j = rnd(i+1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  // a grid of 5x5 rooms, joined by a random tree so every room is reachable
+  const cols = Math.min(6, 3 + (n-3)/6 | 0), rows = Math.min(5, 3 + (n-3)/9 | 0), wall = '#=%'[n % 3];
+  const grid = Array.from({length: rows*6+1}, (_, y) => Array.from({length: cols*6+1}, (_, x) => x%6 && y%6 ? ' ' : wall));
+  const rooms = Array.from({length: cols*rows}, (_, i) => ({x: i%cols, y: i/cols|0, links: 0, depth: 0}));
+  const near = r => rooms.filter(o => Math.abs(o.x-r.x) + Math.abs(o.y-r.y) === 1);
+  const open = (a, b, ch) => { grid[(a.y+b.y)*3+3][(a.x+b.x)*3+3] = ch; };
+  const seen = new Set([rooms[0]]), tree = [], stack = [rooms[0]];
+  while (stack.length) {
+    const r = stack[stack.length-1], next = shuffle(near(r).filter(o => !seen.has(o)))[0];
+    if (!next) { stack.pop(); continue; }
+    seen.add(next); next.depth = r.depth+1; r.links++; next.links++; tree.push([r, next]); stack.push(next);
+  }
+  // exit: the deepest dead end, behind the locked door; key: the next deepest room
+  const deep = rooms.slice(1).sort((a, b) => b.depth - a.depth);
+  const exit = deep.find(r => r.links === 1), key = deep.find(r => r !== exit);
+  for (const [a, b] of tree) open(a, b, a === exit || b === exit ? 'R' : rnd(2) ? 'D' : ' ');
+  for (const a of rooms) for (const b of near(a)) if (a !== exit && b !== exit && rnd(12) === 0) open(a, b, 'D');
+  // drop things on free floor, never on a doorway lane or the room centre
+  const spots = rooms.map(r => shuffle([1,2,4,5].flatMap(i => [1,2,4,5].map(j => [r.x*6+i, r.y*6+j]))));
+  const put = (r, ch) => { const [x, y] = spots[rooms.indexOf(r)].pop(); grid[y][x] = ch; };
+  grid[3][3] = 'P'; put(rooms[0], 's'); put(rooms[0], 'a');
+  grid[exit.y*6+3][exit.x*6+3] = 'X'; put(key, 'k');
+  const others = rooms.slice(1);
+  for (const r of others) if (r !== exit && rnd(3) === 0) grid[r.y*6+3][r.x*6+3] = wall;
+  const foes = Math.min(45, 10 + n);
+  for (let i = 0; i < foes; i++) put(others[i % others.length], rnd(100) < Math.min(65, 35 + n) ? 'b' : 'e');
+  for (let i = 0; i < foes/3; i++) put(rooms[1 + rnd(others.length)], 'a');
+  for (let i = 0; i < foes/5; i++) put(rooms[1 + rnd(others.length)], 'h');
+  const words = ['FURNACE','CRYPT','FOUNDRY','CISTERN','GALLERY','PIT','SANCTUM','WARRENS','KILN'];
+  return {name: words[n % words.length], maze: grid.map(r => r.join(''))};
+}
+
+// ---------- procedural art ----------
+function art(draw, size = 64) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  draw(c.getContext('2d')); return c;
+}
+function box(x, col, a, b, w, h) { x.fillStyle = col; x.fillRect(a, b, w, h); }
+function dot(x, col, a, b, r) { x.fillStyle = col; x.beginPath(); x.arc(a, b, r, 0, 7); x.fill(); }
+function noise(x, n) { for (let i = 0; i < n; i++) box(x, Math.random() < .5 ? '#0003' : '#fff1', Math.random()*64|0, Math.random()*64|0, 2, 2); }
+const TEX = {
+  '#': art(x => { box(x,'#2a1512',0,0,64,64); for (let r=0;r<4;r++) for (let i=-1;i<3;i++) box(x,'#8a3b28',i*32+(r%2)*16+1,r*16+1,30,14); noise(x,300); }),
+  '=': art(x => { box(x,'#222',0,0,64,64); for (let r=0;r<2;r++) for (let i=-1;i<2;i++) box(x,'#77746a',i*64+r*32+2,r*32+2,60,28); noise(x,400); }),
+  '%': art(x => { box(x,'#4a1220',0,0,64,64); for (let i=0;i<40;i++) dot(x,i%2?'#6e1d2c':'#35101a',Math.random()*64,Math.random()*64,3+Math.random()*6); noise(x,200); }),
+  D: art(x => { box(x,'#4d4033',0,0,64,64); for (let i=4;i<64;i+=12) box(x,'#8a7355',i,2,8,60); box(x,'#222',0,28,64,6); noise(x,150); }),
+  R: art(x => { box(x,'#4d4033',0,0,64,64); for (let i=4;i<64;i+=12) box(x,'#8a7355',i,2,8,60); box(x,'#d8a21c',0,24,64,14); dot(x,'#222',32,31,5); }),
+  X: art(x => { box(x,'#123a2e',0,0,64,64); for (let r=28;r>0;r-=6) dot(x,(r/6|0)%2?'#2fd69a':'#0e5c45',32,32,r); })
+};
+const eye = hurt => art(x => {
+  for (let i=0;i<7;i++) box(x,'#7a2f10',12+i*6,44,3,8+(i%3)*5);
+  dot(x, hurt?'#fff':'#c9561b',32,28,22); dot(x,'#f4e9c8',32,26,13); dot(x,'#e0b400',32,26,7); box(x,'#111',31,20,3,13);
+});
+const brute = hurt => art(x => {
+  const skin = hurt ? '#fff' : '#5d7a3a';
+  box(x,skin,20,40,9,22); box(x,skin,35,40,9,22); box(x,skin,16,18,32,26);
+  box(x,skin,6,20,9,28); box(x,skin,49,20,9,28); box(x,skin,23,4,18,16);
+  box(x,'#ffdd33',26,9,4,4); box(x,'#ffdd33',34,9,4,4); box(x,'#300',26,16,12,3);
+  box(x,'#ddd',18,2,5,8); box(x,'#ddd',41,2,5,8); box(x,'#3a2a1a',16,38,32,6);
+});
+const SPR = {
+  e: [eye(false), eye(true)], b: [brute(false), brute(true)],
+  h: art(x => { box(x,'#ddd',20,44,24,18); box(x,'#c22',29,46,6,14); box(x,'#c22',25,50,14,6); }),
+  a: art(x => { box(x,'#6b5a2a',18,46,28,16); for (let i=0;i<4;i++) box(x,'#e8c14a',21+i*6,40,4,10); }),
+  s: art(x => { box(x,'#999',8,46,44,5); box(x,'#666',8,52,44,3); box(x,'#7a4a22',40,48,18,10); }),
+  k: art(x => { dot(x,'#f2c12e',24,48,9); dot(x,'#000',24,48,4); box(x,'#f2c12e',30,45,22,6); box(x,'#f2c12e',44,50,4,7); }),
+  f: art(x => { dot(x,'#c2300a',32,32,11); dot(x,'#ff8c1a',32,32,8); dot(x,'#ffe7a0',32,32,4); })
+};
+
+// ---------- sound (synthesised) ----------
+let ac, muted = false;
+function tone(f, dur, type = 'square', vol = .06, slide = .3, when = 0) {
+  if (!ac || muted) return;
+  const o = ac.createOscillator(), v = ac.createGain(), t = ac.currentTime + when;
+  o.type = type; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f*slide), t+dur);
+  v.gain.setValueAtTime(vol, t); v.gain.exponentialRampToValueAtTime(.001, t+dur);
+  o.connect(v).connect(ac.destination); o.start(t); o.stop(t+dur);
+}
+function hiss(dur, freq, vol = .2, type = 'lowpass', end = .2, when = 0) {
+  if (!ac || muted) return;
+  const buf = ac.createBuffer(1, Math.ceil(ac.sampleRate*dur), ac.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random()*2 - 1;
+  const src = ac.createBufferSource(), f = ac.createBiquadFilter(), v = ac.createGain(), t = ac.currentTime + when;
+  src.buffer = buf; f.type = type;
+  f.frequency.setValueAtTime(freq, t); f.frequency.exponentialRampToValueAtTime(Math.max(30, freq*end), t+dur);
+  v.gain.setValueAtTime(vol, t); v.gain.exponentialRampToValueAtTime(.001, t+dur);
+  src.connect(f).connect(v).connect(ac.destination); src.start(t);
+}
+const SFX = {
+  blaster() { tone(1400, .14, 'sine', .14, .1); tone(700, .1, 'triangle', .08, .2); hiss(.05, 5000, .08, 'highpass'); },
+  scatter() { hiss(.4, 2600, .45, 'lowpass', .08); tone(90, .3, 'sine', .3, .3); hiss(.05, 1800, .15, 'bandpass', 1, .42); hiss(.06, 1200, .15, 'bandpass', 1, .54); },
+  die() { tone(320, .5, 'triangle', .14, .15); hiss(.45, 900, .22); },
+  hurt() { tone(220, .25, 'triangle', .22, .35); hiss(.12, 600, .25); },
+  door() { hiss(.7, 250, .3, 'lowpass', 3); tone(55, .12, 'sine', .25, .7, .6); },
+  fireball() { hiss(.4, 400, .18, 'bandpass', 5); },
+  health() { [523,659,784].forEach((f, i) => tone(f, .18, 'sine', .12, 1, i*.07)); },
+  ammo() { hiss(.04, 3000, .2, 'bandpass', 1); hiss(.05, 2000, .2, 'bandpass', 1, .08); },
+  scattergun() { SFX.ammo(); tone(180, .3, 'triangle', .15, 2.5, .15); },
+  key() { [1319,1760,2093].forEach((f, i) => tone(f, .3, 'sine', .09, 1, i*.09)); },
+  exit() { [392,494,587,784].forEach((f, i) => tone(f, .5, 'triangle', .1, 1, i*.11)); }
+};
+function audioOn() {
+  try {
+    if (ac) return void ac.resume();
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    let step = 0; const riff = [55,55,82,55,65,55,98,87];
+    setInterval(() => { if (state === 'play') tone(riff[step++ % 8], .18, 'sawtooth', .025, .9); }, 210);
+  } catch (e) { ac = null; }
+}
+
+// ---------- state ----------
+let state = 'title', level = 0, map, things, P, msg = '', msgT = 0;
+let startKit = {hp:100, ammo:40, shotgun:false, gun:0};
+function say(t) { msg = t; msgT = 2.5; }
+function load(n, kit) {
+  level = n; startKit = {...kit}; things = [];
+  const lv = getLevel(n);
+  map = lv.maze.map((row, y) => [...row].map((ch, x) => {
+    if (ch === 'P') P = {x:x+.5, y:y+.5, a:.4, ...kit, key:false, cool:0, hurt:0, flash:0, bob:0};
+    else if ('ebhask'.includes(ch)) things.push({t:ch, x:x+.5, y:y+.5, hp: ch==='e'?30:ch==='b'?70:0, cool:1, hurt:0, awake:false});
+    return '#=%DRX'.includes(ch) ? ch : ' ';
+  }));
+  say(`LEVEL ${n+1}: ${lv.name}`);
+  try { localStorage.setItem('embervault', JSON.stringify({level, startKit})); } catch (e) {}
+}
+const cell = (x, y) => (map[y|0] || [])[x|0] ?? '#';
+function slide(o, dx, dy, r = .22) {
+  if (cell(o.x + dx + Math.sign(dx)*r, o.y - r) === ' ' && cell(o.x + dx + Math.sign(dx)*r, o.y + r) === ' ') o.x += dx;
+  if (cell(o.x - r, o.y + dy + Math.sign(dy)*r) === ' ' && cell(o.x + r, o.y + dy + Math.sign(dy)*r) === ' ') o.y += dy;
+}
+function cast(x, y, dx, dy) {
+  let mx = x|0, my = y|0;
+  const ddx = Math.abs(1/dx), ddy = Math.abs(1/dy), sx = dx<0?-1:1, sy = dy<0?-1:1;
+  let tx = (dx<0 ? x-mx : mx+1-x)*ddx, ty = (dy<0 ? y-my : my+1-y)*ddy, side = 0;
+  for (let i = 0; i < 80; i++) {
+    if (tx < ty) { tx += ddx; mx += sx; side = 0; } else { ty += ddy; my += sy; side = 1; }
+    if (cell(mx, my) !== ' ') break;
+  }
+  const d = side ? ty-ddy : tx-ddx;
+  let u = side ? x + d*dx : y + d*dy; u -= Math.floor(u);
+  return {d, side, u, ch: cell(mx, my), mx, my};
+}
+function sees(a, b) {
+  const dx = b.x-a.x, dy = b.y-a.y, l = Math.hypot(dx, dy) || 1e-6;
+  return cast(a.x, a.y, dx/l, dy/l).d > l;
+}
+
+// ---------- input ----------
+const keys = {}, touch = {x:0, y:0, look:0, fire:false}; let mouseDown = false, mouseDX = 0, padPrev = {};
+addEventListener('keydown', e => {
+  if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+  keys[e.code] = true; audioOn();
+  if (e.repeat) return;
+  if (e.code === 'Enter' || e.code === 'Space') advance();
+  if (e.code === 'Digit1') P && (P.gun = 0);
+  if (e.code === 'Digit2') P && P.shotgun && (P.gun = 1);
+  if (e.code === 'KeyM') muted = !muted;
+  if (e.code === 'KeyN' && state === 'title') newGame();
+  if (e.code === 'KeyP') state = state === 'play' ? 'paused' : state === 'paused' ? 'play' : state;
+});
+addEventListener('keyup', e => keys[e.code] = false);
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; mouseDown = false; });
+cv.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'mouse') return;
+  audioOn(); if (state !== 'play') return advance();
+  if (document.pointerLockElement === cv) mouseDown = true;
+  else try { const p = cv.requestPointerLock(); p && p.catch(() => mouseDown = true); if (!p) mouseDown = false; } catch (_) { mouseDown = true; }
+});
+addEventListener('pointerup', () => mouseDown = false);
+addEventListener('mousemove', e => { if (document.pointerLockElement === cv) mouseDX += e.movementX; });
+
+const stick = document.getElementById('stick'), fire = document.getElementById('fire'), swap = document.getElementById('swap');
+let stickId = null, lookId = null, lookX = 0;
+addEventListener('touchstart', e => {
+  document.body.classList.add('touch'); audioOn();
+  if (state !== 'play') { e.preventDefault(); return advance(); }
+  for (const t of e.changedTouches) {
+    if (stick.contains(t.target)) stickId = t.identifier;
+    else if (fire.contains(t.target)) touch.fire = true;
+    else if (swap.contains(t.target)) { if (P.shotgun) P.gun ^= 1; }
+    else { lookId = t.identifier; lookX = t.clientX; }
+  }
+  e.preventDefault();
+}, {passive:false});
+addEventListener('touchmove', e => {
+  for (const t of e.changedTouches) {
+    if (t.identifier === stickId) {
+      const r = stick.getBoundingClientRect();
+      touch.x = Math.max(-1, Math.min(1, (t.clientX - r.left - 60)/45));
+      touch.y = Math.max(-1, Math.min(1, (t.clientY - r.top - 60)/45));
+    } else if (t.identifier === lookId) { touch.look += t.clientX - lookX; lookX = t.clientX; }
+  }
+  e.preventDefault();
+}, {passive:false});
+const lift = e => { for (const t of e.changedTouches) {
+  if (t.identifier === stickId) { stickId = null; touch.x = touch.y = 0; }
+  if (t.identifier === lookId) lookId = null;
+  if (fire.contains(t.target)) touch.fire = false;
+} };
+addEventListener('touchend', lift); addEventListener('touchcancel', lift);
+
+function gamepad() {
+  const p = [...(navigator.getGamepads ? navigator.getGamepads() : [])].find(Boolean);
+  if (!p) return {x:0, y:0, turn:0, fire:false};
+  const dz = v => Math.abs(v||0) > .18 ? v : 0, b = i => !!(p.buttons[i] && p.buttons[i].pressed);
+  if ((b(0) && !padPrev.a) || (b(9) && !padPrev.s)) advance();
+  if (b(3) && !padPrev.y && P && P.shotgun) P.gun ^= 1;
+  padPrev = {a:b(0), y:b(3), s:b(9)};
+  return {x:dz(p.axes[0]), y:dz(p.axes[1]), turn:dz(p.axes[2]), fire:b(7)||b(0)};
+}
+
+function newGame() {
+  level = 0; startKit = {hp:100, ammo:40, shotgun:false, gun:0}; state = 'title';
+  try { localStorage.removeItem('embervault'); } catch (e) {}
+}
+function advance() {
+  if (state === 'title') { load(level, startKit); state = 'play'; }
+  else if (state === 'dead') { load(level, startKit); state = 'play'; }
+  else if (state === 'next') { load(level+1, {hp:Math.max(P.hp,60), ammo:Math.max(P.ammo,30), shotgun:P.shotgun, gun:P.gun}); state = 'play'; }
+  else if (state === 'won') { level = 0; newGame(); }
+  else if (state === 'paused') state = 'play';
+}
+
+// ---------- simulation ----------
+function shoot() {
+  const cost = P.gun ? 3 : 1;
+  if (P.ammo < cost) { if (P.gun) P.gun = 0; else { say('OUT OF AMMO'); P.cool = .5; } return; }
+  P.ammo -= cost; P.cool = P.gun ? .8 : .28; P.flash = .09;
+  SFX[P.gun ? 'scatter' : 'blaster']();
+  for (let i = 0; i < (P.gun ? 7 : 1); i++) {
+    const a = P.a + (P.gun ? (i-3)*.035 : 0), dx = Math.cos(a), dy = Math.sin(a);
+    let best = null, bd = cast(P.x, P.y, dx, dy).d;
+    for (const t of things) {
+      if (!(t.hp > 0)) continue;
+      const rx = t.x-P.x, ry = t.y-P.y, along = rx*dx + ry*dy;
+      if (along > 0 && along < bd && Math.abs(rx*dy - ry*dx) < .35) { best = t; bd = along; }
+    }
+    if (best) { best.hp -= P.gun ? 14 : 15; best.hurt = .12; best.awake = true; if (best.hp <= 0) SFX.die(); }
+  }
+  // gunfire wakes anything nearby
+  for (const t of things) if (t.hp > 0 && Math.hypot(t.x-P.x, t.y-P.y) < 7) t.awake = true;
+}
+function hurt(n) {
+  P.hp -= n; P.hurt = .3; SFX.hurt();
+  if (P.hp <= 0) { P.hp = 0; state = 'dead'; if (document.exitPointerLock) document.exitPointerLock(); }
+}
+function update(dt) {
+  const gp = gamepad();
+  if (state !== 'play') { mouseDX = touch.look = 0; return; }
+  const k = c => keys[c] ? 1 : 0;
+  P.a += (k('ArrowRight') - k('ArrowLeft') + gp.turn)*2.6*dt + mouseDX*.0025 + touch.look*.007;
+  mouseDX = touch.look = 0;
+  let f = k('KeyW') + k('ArrowUp') - k('KeyS') - k('ArrowDown') - touch.y - gp.y;
+  let s = k('KeyD') - k('KeyA') + touch.x + gp.x;
+  const l = Math.max(1, Math.hypot(f, s)); f /= l; s /= l;
+  const c = Math.cos(P.a), n = Math.sin(P.a), sp = 3.1*dt;
+  slide(P, (c*f - n*s)*sp, (n*f + c*s)*sp);
+  P.bob += Math.hypot(f, s)*dt*9;
+  P.cool -= dt; P.flash -= dt; P.hurt -= dt; msgT -= dt;
+  if (P.cool <= 0 && (keys.Space || keys.ControlLeft || mouseDown || touch.fire || gp.fire)) shoot();
+
+  // doors and the exit react to whatever is just ahead or beside you
+  for (const [ox, oy] of [[c*.6, n*.6], [.45,0], [-.45,0], [0,.45], [0,-.45]]) {
+    const x = (P.x+ox)|0, y = (P.y+oy)|0, ch = cell(x, y);
+    if (ch === 'D' || (ch === 'R' && P.key)) { map[y][x] = ' '; SFX.door(); }
+    else if (ch === 'R' && msgT <= 0) say('NEEDS THE GOLD KEY');
+    else if (ch === 'X' && state === 'play') {
+      state = level === TOTAL-1 ? 'won' : 'next';
+      SFX.exit();
+      if (document.exitPointerLock) document.exitPointerLock();
+    }
+  }
+
+  for (const t of things) {
+    const dx = P.x-t.x, dy = P.y-t.y, d = Math.hypot(dx, dy) || 1e-6;
+    t.hurt -= dt; t.cool -= dt;
+    if (t.t === 'f') {
+      t.x += t.vx*dt; t.y += t.vy*dt;
+      if (d < .35) { hurt(10); t.gone = true; }
+      else if (cell(t.x, t.y) !== ' ') t.gone = true;
+    } else if (t.hp > 0) {
+      const see = d < 11 && sees(t, P);
+      if (see) t.awake = true;
+      if (!t.awake) continue;
+      const speed = t.t === 'b' ? 1.7 : 1.1;
+      if (d > (t.t === 'b' ? .7 : see ? 3 : .7)) slide(t, dx/d*speed*dt, dy/d*speed*dt, .25);
+      if (t.cool <= 0 && t.hurt <= 0) {
+        if (t.t === 'b' && d < .95) { hurt(14); t.cool = 1; }
+        else if (t.t === 'e' && see) {
+          things.push({t:'f', x:t.x, y:t.y, vx:dx/d*4.2, vy:dy/d*4.2, cool:0, hurt:0});
+          SFX.fireball(); t.cool = 1.8 + Math.random();
+        }
+      }
+    } else if (d < .5 && 'hask'.includes(t.t)) {
+      if (t.t === 'h') { if (P.hp >= 100) continue; P.hp = Math.min(100, P.hp+30); say('+30 HEALTH'); SFX.health(); }
+      if (t.t === 'a') { P.ammo += 20; say('+20 AMMO'); SFX.ammo(); }
+      if (t.t === 's') { P.shotgun = true; P.gun = 1; P.ammo += 12; say('SCATTERGUN!'); SFX.scattergun(); }
+      if (t.t === 'k') { P.key = true; say('GOLD KEY'); SFX.key(); }
+      t.gone = true;
+    }
+  }
+  things = things.filter(t => !t.gone && !((t.t === 'e' || t.t === 'b') && t.hp <= 0));
+}
+
+// ---------- rendering ----------
+const zbuf = new Float32Array(W);
+function text(t, x, y, size = 10, col = '#eadfce', align = 'center') {
+  g.font = `bold ${size}px monospace`; g.textAlign = align; g.textBaseline = 'middle';
+  g.fillStyle = '#000'; g.fillText(t, x+1, y+1); g.fillStyle = col; g.fillText(t, x, y);
+}
+function world() {
+  let gr = g.createLinearGradient(0, 0, 0, VIEW);
+  gr.addColorStop(0,'#2b1a1a'); gr.addColorStop(.5,'#050303'); gr.addColorStop(1,'#4a3b30');
+  g.fillStyle = gr; g.fillRect(0, 0, W, VIEW);
+  const dx = Math.cos(P.a), dy = Math.sin(P.a), px = -dy*FOV, py = dx*FOV, scale = W/2/FOV;
+  for (let x = 0; x < W; x++) {
+    const cam = 2*x/W - 1, r = cast(P.x, P.y, dx + px*cam, dy + py*cam);
+    zbuf[x] = r.d;
+    const h = scale/Math.max(r.d, .05), top = (VIEW-h)/2;
+    g.drawImage(TEX[r.ch] || TEX['#'], (r.u*64)|0, 0, 1, 64, x, top, 1, h);
+    g.fillStyle = `rgba(0,0,0,${Math.min(.9, r.d/14 + (r.side ? .2 : 0))})`;
+    g.fillRect(x, top, 1, h+1);
+  }
+  const list = things.map(t => {
+    const rx = t.x-P.x, ry = t.y-P.y;
+    return {t, z: rx*dx + ry*dy, side: (-rx*dy + ry*dx)};
+  }).filter(o => o.z > .2).sort((a, b) => b.z - a.z);
+  for (const {t, z, side} of list) {
+    const size = scale/z, sx = W/2 + side/z*scale - size/2, sy = (VIEW-size)/2;
+    let img = SPR[t.t]; if (Array.isArray(img)) img = img[t.hurt > 0 ? 1 : 0];
+    const lift = t.t === 'e' ? Math.sin(performance.now()/300 + t.x)*size*.06 : 0;
+    for (let x = Math.max(0, sx|0); x < Math.min(W, sx+size); x++)
+      if (z < zbuf[x]) g.drawImage(img, Math.min(63, Math.max(0, (x-sx)/size*64|0)), 0, 1, 64, x, sy+lift, 1, size);
+  }
+}
+function weapon() {
+  const bx = W/2 + Math.sin(P.bob)*5, by = VIEW + Math.abs(Math.cos(P.bob))*4 + (P.cool > 0 ? 4 : 0);
+  if (P.flash > 0) { dot(g,'#ffb52e',bx,by-52,14); dot(g,'#fff3b0',bx,by-52,7); }
+  if (P.gun) { box(g,'#555',bx-15,by-46,13,46); box(g,'#777',bx+2,by-46,13,46); box(g,'#111',bx-12,by-46,7,4); box(g,'#111',bx+5,by-46,7,4); box(g,'#7a4a22',bx-20,by-18,40,18); }
+  else { box(g,'#667',bx-7,by-44,14,44); box(g,'#3fd0c0',bx-2,by-40,4,22); box(g,'#334',bx-14,by-16,28,16); }
+}
+function minimap() {
+  g.globalAlpha = .75;
+  map.forEach((row, y) => row.forEach((ch, x) => {
+    if (Math.hypot(x+.5-P.x, y+.5-P.y) < 7) box(g, ch === ' ' ? '#1a1414' : ch === 'X' ? '#2fd69a' : ch === 'R' ? '#f2c12e' : '#9a8a78', 4+x*3, 4+y*3, 3, 3);
+  }));
+  box(g,'#f44', 3+P.x*3, 3+P.y*3, 3, 3);
+  g.globalAlpha = 1;
+}
+function panel(title, lines, col) {
+  g.fillStyle = '#000b'; g.fillRect(0, 0, W, H);
+  text(title, W/2, 56, 28, col);
+  lines.forEach((l, i) => text(l, W/2, 100 + i*15, 9));
+}
+function render() {
+  world(); if (state === 'play' || state === 'paused') { weapon(); minimap(); }
+  box(g,'#171112',0,VIEW,W,H-VIEW); box(g,'#8a3b28',0,VIEW,W,1);
+  text(`HP ${P.hp}`, 8, 189, 12, P.hp < 30 ? '#ff5544' : '#eadfce', 'left');
+  text(`AMMO ${P.ammo}`, 90, 189, 12, '#e8c14a', 'left');
+  text(P.gun ? 'SCATTERGUN' : 'BLASTER', 196, 189, 10);
+  if (P.key) text('KEY', 312, 189, 10, '#f2c12e', 'right');
+  if (state === 'play') { box(g,'#fff9',W/2-1,VIEW/2-1,2,2); if (msgT > 0) text(msg, W/2, 26, 12); }
+  if (P.hurt > 0 && state === 'play') { g.fillStyle = `rgba(200,0,0,${P.hurt})`; g.fillRect(0,0,W,VIEW); }
+  const go = 'press Enter, click or tap';
+  if (state === 'title') panel('EMBERVAULT', ['WASD move  arrows/mouse turn','Space/click fire  1/2 weapon  P pause  M mute','Touch and gamepad work too', go + (level ? ` to resume level ${level+1} (N: new game)` : ' to begin')], '#ff7a29');
+  if (state === 'paused') panel('PAUSED', [go], '#eadfce');
+  if (state === 'dead') panel('YOU DIED', [go + ' to retry'], '#ff4433');
+  if (state === 'next') panel('CLEARED', [go + ' to descend'], '#2fd69a');
+  if (state === 'won') panel('YOU ESCAPED', ['The vault is quiet.', go], '#f2c12e');
+}
+
+function start(saved) {
+  try { saved = saved?.startKit ? saved : JSON.parse(localStorage.getItem('embervault')); } catch (e) {}
+  const ok = saved?.startKit && saved.level >= 0 && saved.level < TOTAL;
+  load(ok ? saved.level : 0, ok ? saved.startKit : startKit);
+  let last = performance.now();
+  (function frame(now) {
+    update(Math.min(.05, Math.max(0, (now-last)/1000))); last = now;
+    render(); requestAnimationFrame(frame);
+  })(last);
+}
+// keeps your level if the hosting page reloads
+window.claude?.hot?.snapshot?.(() => ({level, startKit}));
+window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data);
+</script>
+</body>
+</html>
